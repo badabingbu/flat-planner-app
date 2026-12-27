@@ -1,0 +1,100 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Flat planner · Sign in</title>
+<link rel="icon" href="favicon.ico">
+<style>
+  :root { color-scheme: dark; --ink: #fff; --muted: #b8c0c6; --glass: rgba(16,20,24,.78); }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; font-family: "Figtree", system-ui, -apple-system, "Segoe UI", sans-serif; color: var(--ink); }
+  body { background: radial-gradient(1200px 700px at 30% 20%, #3b6ea8 0%, #1d3557 45%, #0e1621 100%); display: flex; align-items: center; justify-content: center; padding: 20px; }
+  .card { background: var(--glass); backdrop-filter: blur(14px); border-radius: 26px; padding: 30px 28px; width: min(460px, 100%); text-align: center; box-shadow: 0 30px 80px rgba(0,0,0,.4); }
+  h1 { font-size: 26px; margin: 4px 0 4px; } p { color: var(--muted); margin: 0 0 22px; }
+  .logo { font-size: 46px; }
+  .people { display: flex; gap: 14px; justify-content: center; }
+  .person { border: 0; background: rgba(255,255,255,.08); color: #fff; border-radius: 20px; padding: 16px 10px 12px; width: 120px; cursor: pointer; transition: transform .12s, background .12s; font: 600 16px inherit; }
+  .person:hover, .person:focus-visible { transform: translateY(-3px); background: rgba(255,255,255,.16); outline: none; }
+  .av { width: 64px; height: 64px; border-radius: 50%; margin: 0 auto 10px; display: flex; align-items: center; justify-content: center; font: 800 26px inherit; color: #111; }
+  .pinwrap[hidden], .people[hidden] { display: none; }
+  .dots { display: flex; gap: 14px; justify-content: center; margin: 18px 0 20px; }
+  .dot { width: 18px; height: 18px; border-radius: 50%; border: 2px solid rgba(255,255,255,.6); }
+  .dot.on { background: #fff; border-color: #fff; }
+  .pad { display: grid; grid-template-columns: repeat(3, 76px); gap: 12px; justify-content: center; }
+  .pad button { height: 64px; border-radius: 18px; border: 0; background: rgba(255,255,255,.1); color: #fff; font: 600 24px inherit; cursor: pointer; }
+  .pad button:active { background: rgba(255,255,255,.25); }
+  .msg { min-height: 22px; margin-top: 14px; color: #ffd43b; font-weight: 600; }
+  .back { margin-top: 16px; border: 0; background: none; color: var(--muted); font: 500 15px inherit; cursor: pointer; text-decoration: underline; }
+  .shake { animation: shake .35s; } @keyframes shake { 20%,60% { transform: translateX(-8px) } 40%,80% { transform: translateX(8px) } }
+</style>
+</head>
+<body>
+<main class="card">
+  <div class="logo">🏠</div>
+  <h1 id="title">Flat planner</h1>
+  <p id="sub">Who's planning today?</p>
+  <div class="people" id="people"></div>
+  <div class="pinwrap" id="pinwrap" hidden>
+    <div class="dots" id="dots" aria-live="polite"></div>
+    <div class="pad" id="pad"></div>
+    <div class="msg" id="msg" role="status"></div>
+    <button class="back" id="back">← Not you?</button>
+  </div>
+</main>
+<script type="module">
+import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.49.4/+esm';
+import { SUPABASE_URL, SUPABASE_ANON_KEY, PEOPLE } from './config.js';
+const sb = createClient(SUPABASE_URL, SUPABASE_ANON_KEY, { auth: { persistSession: true, storageKey: 'flat-planner-auth' } });
+const $ = id => document.getElementById(id);
+const { data: { session } } = await sb.auth.getSession();
+if (session) location.replace('index.html');
+
+let who = null, pin = '', firstPin = null, isNew = false, busy = false;
+// a 4-digit PIN is turned into the server password; the name makes it different for each person
+const secret = (p, d) => `flat-planner:${p.name.toLowerCase()}:${d}`;
+
+$('people').innerHTML = PEOPLE.map((p, i) => `<button class="person" data-i="${i}"><div class="av" style="background:${p.color}">${p.name[0]}</div>${p.name}</button>`).join('');
+$('pad').innerHTML = ['1','2','3','4','5','6','7','8','9','','0','⌫'].map(k => k ? `<button data-k="${k}" aria-label="${k === '⌫' ? 'Delete' : k}">${k}</button>` : '<span></span>').join('');
+const drawDots = () => { $('dots').innerHTML = [0,1,2,3].map(i => `<span class="dot${i < pin.length ? ' on' : ''}"></span>`).join(''); };
+
+async function pick(i) {
+  who = PEOPLE[i]; pin = ''; firstPin = null; $('msg').textContent = '';
+  $('people').hidden = true; $('pinwrap').hidden = false; drawDots();
+  $('title').textContent = `Hi ${who.name}!`; $('sub').textContent = 'Checking…';
+  const { data, error } = await sb.rpc('member_exists', { p_email: who.email });
+  isNew = !error && data === false;
+  $('sub').textContent = isNew ? 'First time here: choose a 4-digit PIN' : 'Enter your PIN';
+}
+function reset(msg) { pin = ''; drawDots(); if (msg) { $('msg').textContent = msg; document.querySelector('.card').classList.remove('shake'); void document.querySelector('.card').offsetWidth; document.querySelector('.card').classList.add('shake'); } }
+async function submit() {
+  if (busy) return; busy = true;
+  try {
+    if (isNew) {
+      if (!firstPin) { firstPin = pin; pin = ''; drawDots(); $('sub').textContent = 'Type the same PIN again'; return; }
+      if (firstPin !== pin) { firstPin = null; $('sub').textContent = 'First time here: choose a 4-digit PIN'; reset('The two PINs were different. Try again.'); return; }
+      $('msg').textContent = 'Setting up…';
+      const { data, error } = await sb.auth.signUp({ email: who.email, password: secret(who, pin) });
+      if (error) { reset(error.message); return; }
+      if (!data.session) { reset('Account made, but email confirmation is still on in Supabase. Turn it off, then sign in.'); isNew = false; return; }
+      location.replace('index.html');
+    } else {
+      $('msg').textContent = 'Signing in…';
+      const { error } = await sb.auth.signInWithPassword({ email: who.email, password: secret(who, pin) });
+      if (error) { reset(/invalid/i.test(error.message) ? 'Wrong PIN. Try again.' : error.message); return; }
+      location.replace('index.html');
+    }
+  } finally { busy = false; }
+}
+function key(k) {
+  if (k === '⌫') { pin = pin.slice(0, -1); drawDots(); return; }
+  if (pin.length >= 4) return; pin += k; drawDots(); $('msg').textContent = '';
+  if (pin.length === 4) setTimeout(submit, 120);
+}
+$('people').addEventListener('click', e => { const b = e.target.closest('.person'); if (b) pick(+b.dataset.i); });
+$('pad').addEventListener('click', e => { const b = e.target.closest('button'); if (b) key(b.dataset.k); });
+$('back').onclick = () => { who = null; $('people').hidden = false; $('pinwrap').hidden = true; $('title').textContent = 'Flat planner'; $('sub').textContent = "Who's planning today?"; };
+addEventListener('keydown', e => { if (!who) return; if (/^\d$/.test(e.key)) key(e.key); if (e.key === 'Backspace') key('⌫'); if (e.key === 'Escape') $('back').click(); });
+</script>
+</body>
+</html>
