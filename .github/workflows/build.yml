@@ -1,0 +1,63 @@
+# Builds the Flat planner from its private code repo and publishes the Windows installer (with
+# automatic updates) and the web version here. Public repos build for free.
+# Runs every 30 minutes and only builds when the private repo has new code; can also be started by hand.
+name: Build Flat planner
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '7,37 * * * *'
+permissions:
+  contents: write
+concurrency: { group: build, cancel-in-progress: false }
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    outputs:
+      go: ${{ steps.c.outputs.go }}
+      sha: ${{ steps.c.outputs.sha }}
+    steps:
+      - id: c
+        env:
+          GH_TOKEN: ${{ secrets.SOURCE_TOKEN }}
+        run: |
+          sha=$(gh api repos/badabingbu/flat-planner/commits/main --jq .sha)
+          last=$(curl -fsS https://badabingbu.github.io/flat-planner-app/_source.txt 2>/dev/null | tr -d '[:space:]' || true)
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "code $sha, last built ${last:-none}"
+          if [ "$sha" != "$last" ] || [ "${{ github.event_name }}" = "workflow_dispatch" ]; then echo "go=1" >> "$GITHUB_OUTPUT"; fi
+  windows:
+    needs: check
+    if: needs.check.outputs.go == '1'
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with: { repository: badabingbu/flat-planner, token: "${{ secrets.SOURCE_TOKEN }}", ref: "${{ needs.check.outputs.sha }}" }
+      - uses: actions/setup-node@v4
+        with: { node-version: 20 }
+      - name: Version
+        run: npm version "1.1.${{ github.run_number }}" --no-git-tag-version
+      - run: npm install
+      - run: node scripts/vendor.mjs
+      - name: Publish here
+        shell: bash
+        run: ONLY_APP=1 node scripts/publish-config.mjs
+      - run: npx electron-builder --win --publish always
+        env: { GH_TOKEN: "${{ secrets.GITHUB_TOKEN }}" }
+  web:
+    needs: [check, windows]
+    if: needs.check.outputs.go == '1'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with: { repository: badabingbu/flat-planner, token: "${{ secrets.SOURCE_TOKEN }}", ref: "${{ needs.check.outputs.sha }}" }
+      - uses: actions/setup-node@v4
+        with: { node-version: 20 }
+      - run: npm install --no-save --ignore-scripts three@0.160.0 three-mesh-bvh@0.8.3
+      - run: node scripts/vendor.mjs
+      - run: ONLY_APP=1 node scripts/publish-config.mjs && echo "${{ needs.check.outputs.sha }}" > app/_source.txt
+      - uses: peaceiris/actions-gh-pages@v4
+        with:
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          publish_branch: gh-pages
+          publish_dir: ./app
+          force_orphan: true
